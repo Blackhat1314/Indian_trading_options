@@ -2,7 +2,9 @@
 
 Dhan mode: downloads Dhan's detailed scrip master (cached daily) and resolves
   - every F&O stock's NSE_EQ security id
-  - its near-month stock future (for OI build-up)
+  - its near-month stock future (kind FUT: price, basis, OI build-up) and next-month future (kind FUT2: its OI is
+    added to the near month's, so the rollover week's move of positions into the next month is not read as
+    unwinding or covering)
   - the main indices (IDX_I)
 Sim mode: builds a synthetic universe with the same shape (fake security ids).
 """
@@ -92,8 +94,11 @@ def sim_universe(n: int | None = None) -> Universe:
         fut_sid = 35000 + i
         out.append(Instrument(sid=eq_sid, seg="NSE_EQ", symbol=sym, kind="EQ", underlying=sym, sector=sector,
                               name=sym))
+        lot = max(1, int(500000 / max(1.0, _ref_px(sym))))
         out.append(Instrument(sid=fut_sid, seg="NSE_FNO", symbol=f"{sym}-FUT", kind="FUT", underlying=sym,
-                              sector=sector, lot=max(1, int(500000 / max(1.0, _ref_px(sym))))))
+                              sector=sector, lot=lot))
+        out.append(Instrument(sid=36000 + i, seg="NSE_FNO", symbol=f"{sym}-FUT2", kind="FUT2", underlying=sym,
+                              sector=sector, lot=lot))
     return Universe(out)
 
 
@@ -146,8 +151,8 @@ def dhan_universe(csv_text: str | None = None) -> Universe:
                 return r[k].strip()
         return ""
 
-    # near-month stock futures (NSE, FUTSTK, earliest expiry >= today)
-    futs: dict[str, tuple[date, dict]] = {}
+    # stock futures (NSE, FUTSTK, expiry >= today): the near month and the next one
+    by_und: dict[str, list[tuple[date, dict]]] = {}
     for r in rows:
         if g(r, "EXCH_ID", "SEM_EXM_EXCH_ID") != "NSE":
             continue
@@ -157,8 +162,15 @@ def dhan_universe(csv_text: str | None = None) -> Universe:
         exp = _parse_expiry(g(r, "SM_EXPIRY_DATE", "SEM_EXPIRY_DATE"))
         if not und or not exp or exp < today:
             continue
-        if und not in futs or exp < futs[und][0]:
-            futs[und] = (exp, r)
+        by_und.setdefault(und, []).append((exp, r))
+    futs: dict[str, tuple[date, dict]] = {}
+    futs_next: dict[str, tuple[date, dict]] = {}
+    for und, lst in by_und.items():
+        lst.sort(key=lambda x: x[0])
+        futs[und] = lst[0]
+        later = [x for x in lst if x[0] > lst[0][0]]
+        if later:
+            futs_next[und] = later[0]
 
     wanted = set(futs)
     if settings.universe == "custom" and settings.symbols:
@@ -201,6 +213,12 @@ def dhan_universe(csv_text: str | None = None) -> Universe:
         out.append(Instrument(sid=int(g(r, "SECURITY_ID", "SEM_SMST_SECURITY_ID")), seg="NSE_FNO",
                               symbol=f"{und}-FUT", kind="FUT", underlying=und, sector=SECTOR_OF.get(und, "OTHER"),
                               lot=int(float(g(r, "LOT_SIZE", "SEM_LOT_UNITS") or 1)), expiry=exp.isoformat()))
+        if und in futs_next:
+            exp2, r2 = futs_next[und]
+            out.append(Instrument(sid=int(g(r2, "SECURITY_ID", "SEM_SMST_SECURITY_ID")), seg="NSE_FNO",
+                                  symbol=f"{und}-FUT2", kind="FUT2", underlying=und,
+                                  sector=SECTOR_OF.get(und, "OTHER"),
+                                  lot=int(float(g(r2, "LOT_SIZE", "SEM_LOT_UNITS") or 1)), expiry=exp2.isoformat()))
     # GEO desk: near-month MCX commodity and NSE currency futures (crude, gas, gold, silver, USDINR)
     macro_wanted = {s.strip().upper() for s in settings.geo_macro_symbols.split(",") if s.strip()}
     macro: dict[str, tuple[date, dict, str]] = {}
@@ -220,8 +238,9 @@ def dhan_universe(csv_text: str | None = None) -> Universe:
         out.append(Instrument(sid=int(g(r, "SECURITY_ID", "SEM_SMST_SECURITY_ID")), seg=seg, symbol=f"{und}-FUT",
                               kind="MACRO", underlying=und, sector="MACRO",
                               lot=int(float(g(r, "LOT_SIZE", "SEM_LOT_UNITS") or 1)), expiry=exp.isoformat()))
-    log.info("universe: %d equities, %d futures, %d indices", len(eq_syms),
-             sum(1 for i in out if i.kind == "FUT"), sum(1 for i in out if i.kind == "IDX"))
+    log.info("universe: %d equities, %d futures (+%d next-month), %d indices", len(eq_syms),
+             sum(1 for i in out if i.kind == "FUT"), sum(1 for i in out if i.kind == "FUT2"),
+             sum(1 for i in out if i.kind == "IDX"))
     return Universe(out)
 
 

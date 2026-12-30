@@ -1,0 +1,29 @@
+/* EDGE desk: the outcome ledger */
+.desk-edge {
+  grid-template-columns: minmax(0, 1.45fr) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1.05fr) minmax(0, 1fr);
+  grid-template-areas: "table detail" "today detail";
+}
+.edge-tbl tbody tr { cursor: pointer; }
+.edge-tbl td.l b { font-weight: 600; color: var(--text); }
+.chip.verdict { min-width: 74px; justify-content: center; }
+.chip.muted-chip { color: var(--muted); border-color: var(--border-2); background: transparent; }
+.edge-detail { display: flex; flex-direction: column; gap: 4px; }
+.edge-verdict { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--text-2); }
+.edge-detail .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+.edge-breaks { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 8px; }
+.edge-break caption { text-align: left; padding: 2px 0 3px; text-transform: uppercase; letter-spacing: .04em; }
+svg.weekly { display: block; max-height: 150px; }
+svg.weekly .axis { stroke: #3b4a60; stroke-width: 1; }
+svg.weekly .lbl { fill: var(--muted); font-family: var(--font-mono); font-size: 9px; }
+svg.weekly .recent { fill: rgba(255, 176, 0, .06); }
+svg.weekly .pos { fill: var(--up); }
+svg.weekly .neg { fill: var(--down); }
+svg.weekly .thin { fill-opacity: .15; stroke-width: 1; }
+svg.weekly .pos.thin { stroke: var(--up); }
+svg.weekly .neg.thin { stroke: var(--down); }
+@media (max-width: 1180px) {
+  .desk-edge { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "table" "detail" "today"; overflow: auto; }
+  .desk-edge .panel { min-height: 320px; }
+  .edge-detail .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

@@ -53,7 +53,42 @@ export function todaySentences(r: RankRow): string[] {
   const oi = r.oi_tag ? chipText(r.oi_tag) : "";
   if (oi && r.oi_tag) out.push(oi);
   if (r.headline) out.push(`In the news: “${r.headline}”`);
+  if (ok(r.buy_pct)) {
+    const lean = r.buy_pct >= 55 ? "buyers have been more eager" : r.buy_pct <= 45 ? "sellers have been more eager" : "buyers and sellers are about even";
+    out.push(`About ${Math.round(r.buy_pct)}% of today's trading came from buyers paying up — ${lean} (an estimate from the live trades)`);
+  }
+  if (ok(r.quiet_s) && r.quiet_s >= 120) out.push(`No trade for ${Math.round(r.quiet_s / 60)} minutes — the price shown is the last trade`);
   return out;
+}
+
+/** A Basic-mode sentence for an idea's track record from the outcome ledger (GET /api/edge). */
+export function recordText(k: { verdict: string; whole: { n: number; days: number; net_close: number | null; ctl_net_close: number | null } } | undefined): { short: string; long: string } | null {
+  if (!k) return null;
+  const w = k.whole;
+  if (k.verdict === "collecting" || w.net_close === null) {
+    return {
+      short: w.days ? `Record: collecting (${w.days} day${w.days === 1 ? "" : "s"})` : "Record: collecting",
+      long: `Track record: still collecting — this idea has been followed for ${w.days} day${w.days === 1 ? "" : "s"} so far. It is judged after a few weeks of results.`,
+    };
+  }
+  const f = (v: number | null) => (v === null ? "—" : `${v >= 0 ? "+" : "−"}${Math.abs(v).toFixed(2)}%`);
+  const verdict: Record<string, string> = {
+    holding: "It has clearly done better than random timing lately.",
+    weakening: "It used to do better than random timing; lately it has not.",
+    fading: "It used to do better than random timing, but lately it clearly does worse — it may have stopped working.",
+    "no edge": "It has not done better than picking a random time to enter.",
+    unclear: "So far that is within luck: not clearly better or worse than random timing.",
+  };
+  const short: Record<string, string> = {
+    holding: "Record: beats random timing", weakening: "Record: weakening", fading: "Record: fading",
+    "no edge": "Record: no better than random", unclear: "Record: unclear",
+  };
+  return {
+    short: short[k.verdict] ?? "Record",
+    long: `Track record over ${w.days} days (${w.n.toLocaleString("en-IN")} times): from the moment this idea appeared to the close, it `
+      + `made ${f(w.net_close)} on average after costs, against ${f(w.ctl_net_close)} for the same stock entered at a random later time. `
+      + (verdict[k.verdict] ?? ""),
+  };
 }
 
 export interface Term { term: string; text: string; tags?: string[] }

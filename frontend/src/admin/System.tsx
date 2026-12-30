@@ -402,7 +402,8 @@ export default function SystemDesk() {
           <>
             <div className="kpis" style={{ "--kpi-min": "160px" } as CSSProperties}>
               <Kpi label="Ingestor" value={fresh(ing?.updated) ? "UP" : "DOWN"} tone={fresh(ing?.updated) ? "up" : "down"} sub={`${ing?.mode ?? "?"} · ${ing?.instruments ?? 0} instruments`} />
-              <Kpi label="Feed" value={`${fx(ing?.stats?.pps ?? 0, 0)}/s`} sub={`reconnects ${ing?.feed?.reconnects ?? 0}`} />
+              <Kpi label="Feed" value={`${fx(ing?.stats?.pps ?? 0, 0)}/s`} sub={`reconnects ${ing?.feed?.reconnects ?? 0}${ing?.feed?.silent_reconnects ? ` · ${ing.feed.silent_reconnects} silent-feed` : ""}`}
+                title="Websocket reconnects today; silent-feed ones were dropped by the watchdog because the socket stayed open while almost nothing ticked" />
               <Kpi label="Analytics" value={fresh(ana?.updated) ? "UP" : "DOWN"} tone={fresh(ana?.updated) ? "up" : "down"} sub={`${ana?.ranked ?? 0} ranked · ${ana?.news ?? 0} news`} />
               <Kpi label="Gateways" value={gws.length} sub={`${sys.gateway.clients} clients here`} />
               <Kpi label="Users online" value={sys.gateway.users.length} sub={sys.gateway.users.join(", ") || "—"} />

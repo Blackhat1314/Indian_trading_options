@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { fx, pct, cls, timeIST } from "../lib/format";
 import { logout } from "../lib/auth";
+import { useFeedView } from "../lib/feed";
 import { useLive, type DeskId } from "../lib/store";
 import { Icon } from "./ui";
 
@@ -19,6 +20,7 @@ export const DESKS: { id: DeskId; key: string; label: string; cmd: string }[] = 
   { id: "quant", key: "Alt+Q", label: "QUANT", cmd: "QUANT" },
   { id: "neural", key: "Alt+N", label: "NEURAL", cmd: "NEURAL" },
   { id: "paper", key: "Alt+P", label: "PAPER TRADE", cmd: "PAPER" },
+  { id: "edge", key: "Alt+E", label: "EDGE", cmd: "EDGE" },     // what happened after every idea, vs random timing
 ];
 // SYSTEM and the history pulls live on the separate admin page (/admin), for admins only.
 
@@ -53,7 +55,7 @@ function CommandBar() {
     if (!s) return [];
     const fns = DESKS.filter((d) => d.cmd.startsWith(s) || d.label.startsWith(s)).map((d) => ({ kind: "fn" as const, text: d.cmd, sub: `${d.key} · ${d.label} desk`, desk: d.id }));
     const syms = universe
-      .filter((i) => i.kind !== "FUT" && i.kind !== "MACRO" && (i.symbol.startsWith(s) || (s.length > 2 && i.symbol.includes(s))))
+      .filter((i) => i.kind !== "FUT" && i.kind !== "FUT2" && i.kind !== "MACRO" && (i.symbol.startsWith(s) || (s.length > 2 && i.symbol.includes(s))))
       .slice(0, 8)
       .map((i) => ({ kind: "sym" as const, text: i.symbol, sub: i.kind === "IDX" ? "INDEX" : i.sector, desk: undefined }));
     const extra = s.startsWith("CHAIN") ? [{ kind: "fn" as const, text: s.includes(" ") ? s : "CHAIN NIFTY", sub: "option chain", desk: "fno" as DeskId }] : [];
@@ -72,7 +74,7 @@ function CommandBar() {
       setChain(name);
       setDesk("fno");
     } else {
-      const inst = universe.find((i) => i.symbol === s) ?? universe.find((i) => i.symbol.startsWith(s) && i.kind !== "FUT");
+      const inst = universe.find((i) => i.symbol === s) ?? universe.find((i) => i.symbol.startsWith(s) && i.kind !== "FUT" && i.kind !== "FUT2");
       if (inst) {
         if (inst.kind === "IDX") {
           setChain(inst.symbol);
@@ -162,6 +164,7 @@ export function TopBar() {
   const source = useLive((s) => s.source);
   const latency = useLive((s) => s.latencyMs);
   const setHelp = useLive((s) => s.setHelp);
+  const feed = useFeedView();
   const order = ["NIFTY", "BANKNIFTY", "FINNIFTY", "MIDCPNIFTY", "INDIAVIX"];
   const indices = [...(market?.indices ?? [])].sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
   return (
@@ -186,7 +189,8 @@ export function TopBar() {
         <GeoRiskChip />
         {source && <span className={`src-badge ${source}`} title={source === "sim" ? "Simulated market — set DATA_SOURCE=dhan for live data" : "Live Dhan data"}>{source === "sim" ? "SIMULATED" : "DHAN LIVE"}</span>}
         {clock && <span className={`phase ${clock.phase}`}>{PHASE_LABEL[clock.phase] ?? clock.phase}</span>}
-        <span className="clock" aria-label="Market time IST">{clock ? timeIST(clock.ts, true) : "--:--:--"}</span>
+        {feed.stalled && <span className="stall-badge" role="status" title={feed.title}>{feed.label}</span>}
+        <span className={`clock ${feed.stalled ? "stalled" : ""}`} aria-label="Market time IST">{clock ? timeIST(clock.ts, true) : "--:--:--"}</span>
         <span className="conn" title={conn === "open" ? "Connected to gateway" : conn === "denied" ? "Access key required" : "Reconnecting"}>
           <span className={`dot ${conn === "open" ? "on" : conn === "connecting" ? "wait" : "off"}`} />
           <span>{conn === "open" ? (latency !== null ? `${latency}ms` : "LIVE") : conn.toUpperCase()}</span>
@@ -243,6 +247,7 @@ export function StatusBar() {
   const top = useLive((s) => s.top);
   const b = useLive((s) => s.market?.breadth);
   const lastMsg = useLive((s) => s.lastMsg);
+  const feed = useFeedView();
   const [now, setNow] = useState(Date.now() / 1000);
   useEffect(() => {
     const id = window.setInterval(() => setNow(Date.now() / 1000), 1000);
@@ -257,7 +262,10 @@ export function StatusBar() {
       {b && <><span>A/D <b className="up">{b.adv}</b>/<b className="down">{b.dec}</b></span><span className="sep">│</span></>}
       <span>PICKS <b>{top?.locked ? `LOCKED @ ${top.lock_time}` : top ? `provisional · locks ${top.lock_time}` : "—"}</b></span>
       <span className="sep">│</span>
-      <span className={stale ? "down" : ""}>{stale ? `STALE ${Math.round(now - lastMsg)}s` : "FEED OK"}</span>
+      <span className={stale || feed.stalled ? "down" : ""} title={stale ? "No message from the gateway" : feed.title || "Exchange feed: stocks that traded in the last minute"}>
+        {stale ? `GATEWAY STALE ${Math.round(now - lastMsg)}s` : feed.stalled ? `EXCHANGE FEED ${feed.label}`
+          : feed.of ? `FEED OK · ${feed.active}/${feed.of} traded in 1m${feed.quiet ? ` · ${feed.quiet} quiet 2m+` : ""}` : "FEED OK"}
+      </span>
       <span style={{ marginLeft: "auto" }}>Research tool · not investment advice</span>
     </footer>
   );
@@ -301,8 +309,9 @@ export function HelpModal() {
           <dt><kbd>Alt</kbd>+<kbd>Q</kbd></dt><dd>QUANT desk</dd>
           <dt><kbd>Alt</kbd>+<kbd>N</kbd></dt><dd>NEURAL desk</dd>
           <dt><kbd>Alt</kbd>+<kbd>P</kbd></dt><dd>PAPER TRADE desk (sub-views: <kbd>1</kbd>…<kbd>5</kbd>)</dd>
+          <dt><kbd>Alt</kbd>+<kbd>E</kbd></dt><dd>EDGE desk — what happened after every idea, against random timing</dd>
           <dt>RELIANCE <kbd>GO</kbd></dt><dd>Load a symbol in the chart & depth</dd>
-          <dt>TOP5 · MKT · FNO · SWING · NEWS · ALRT · GEO · AI · SCRN · MC · QUANT · PAPER</dt><dd>Open a desk</dd>
+          <dt>TOP5 · MKT · FNO · SWING · NEWS · ALRT · GEO · AI · SCRN · MC · QUANT · PAPER · EDGE</dt><dd>Open a desk</dd>
           <dt>ADMIN (top right)</dt><dd>Users, history pulls and system health — admins only</dd>
           <dt>CHAIN BANKNIFTY</dt><dd>Option chain for an underlying</dd>
           <dt>Click a row</dt><dd>Select the stock everywhere</dd>

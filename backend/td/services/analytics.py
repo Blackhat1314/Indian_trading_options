@@ -12,6 +12,11 @@ Consumes td:ticks / td:news / td:events and publishes (SET td:snap:<topic> + PUB
   news      classified headline feed with catalyst scores
   quotes    compact last-price map for every instrument
   scorecard daily accuracy record of the locked picks (the system's own receipts)
+  edge      the outcome ledger (td.analytics.ledger): what the price did after every idea — the picks and each Ideas
+            scan — against a random-timing control, with a decay verdict per idea (Redis td:edge:*, served by
+            GET /api/edge; the day files are in DATA_DIR/ledger)
+The clock topic also carries feed health: STALLED when no packet arrived for STALL_S seconds or when almost no stock
+traded in the last minute, and how many stocks have not traded for QUIET_S seconds.
 Run:  python -m td.services.analytics
 """
 from __future__ import annotations
@@ -22,7 +27,7 @@ import logging
 import os
 import signal
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -37,6 +42,8 @@ from ..timeutil import IST, MARKET_CLOSE, MARKET_OPEN, at, from_epoch, minute_of
 from ..universe_data import SECTOR_OF
 from ..analytics import alerts as alerts_mod
 from ..analytics import intraday, market, optmath, swing
+from ..analytics import ledger as ledger_mod
+from ..analytics.tape import Tape
 from ..analytics.context import load_context
 from ..analytics.news import NewsEngine
 from ..analytics.state import InstState, safe
@@ -47,6 +54,13 @@ LOCK_GRACE_S = 600      # picks may lock up to 10 minutes after LOCK_TIME (e.g. 
 NO_TRADING_FRACTION = 0.2   # fewer stocks than this moved → nothing traded (closure or dead feed): no lock, no card
 TARGET_ATR = 1.0        # pick target, in 14-day ATRs from the entry
 STOP_ATR = 0.6          # the stop (opening-range low/high) is never further than this
+STALL_S = 30.0          # no packet at all for this long while NSE is open: the feed is STALLED
+QUIET_S = 120.0         # a stock that has not traded for this long gets a NO TRADE badge
+BREADTH_DEAD = 0.10     # fewer than this share of the priced stocks traded in the last minute: STALLED too
+KEY_EDGE_REPORT = "td:edge:report"
+KEY_EDGE_TODAY = "td:edge:today"
+EDGE_EVERY_S = 900      # recompute the edge report this often during the day (and after the close)
+LEDGER_EVERY_S = 15     # follow the logged ideas' outcomes this often
 
 
 def dt_time(dt):
@@ -87,6 +101,21 @@ class Engine:
         self.ticks_seen = 0
         self.lock_t = parse_hms(settings.lock_time)
         self.nn = LiveIntraday()
+        self.futs2_by_symbol: dict[str, InstState] = {}
+        self.last_packet_clock = 0.0          # market time of the last batch that carried packets
+        self.ingestor_feed: dict = {}         # the ingestor's websocket stats (silent reconnects, last error)
+        self.feed: dict = {"state": "idle"}
+        self.stall_from = 0.0
+        self.stalled_s = 0.0                  # seconds the feed was stalled today (written on the scorecard)
+        self._stall_t = 0.0
+        self.tapes: dict[str, dict] = {}      # symbol -> Tape.summary, refreshed with the ranking
+        self.ledger = ledger_mod.Ledger(Path(settings.data_dir) / "ledger")
+        self._ledger_t = 0.0
+        self._ledger_busy = False
+        self._ledger_saved = 0.0
+        self._ledger_final = ""
+        self._edge_t = 0.0
+        self._edge_busy = False
 
     def _load_weights(self):
         p = Path(settings.data_dir) / "config" / "ranker_weights.json"
@@ -119,9 +148,15 @@ class Engine:
                 self.eq_by_symbol[i.symbol] = s
             elif i.kind == "FUT":
                 self.futs_by_symbol[i.underlying] = s
+            elif i.kind == "FUT2":
+                self.futs2_by_symbol[i.underlying] = s
             elif i.kind == "IDX":
                 self.idx[i.symbol] = s
-        log.info("engine: %d eq, %d fut, %d idx", len(self.eqs), len(self.futs_by_symbol), len(self.idx))
+        for und, f2 in self.futs2_by_symbol.items():      # OI build-up reads near + next month (rollover week)
+            if und in self.futs_by_symbol:
+                self.futs_by_symbol[und].nxt = f2
+        log.info("engine: %d eq, %d fut (+%d next-month), %d idx", len(self.eqs), len(self.futs_by_symbol),
+                 len(self.futs2_by_symbol), len(self.idx))
 
     async def _apply_history(self, day) -> int:
         """Load pre-open context (ATR, beta, RVOL curve, daily bars) from the lake. Returns #series with data."""
@@ -198,6 +233,18 @@ class Engine:
                             s.max_since_lock = max(s.lock_px, *(b[1] for b in after))
                             s.min_since_lock = min(s.lock_px, *(b[2] for b in after))
         await self._merge_seed_bars(day)
+        # today's tape order flow (analytics restart mid-session)
+        pipe = self.r.pipeline(transaction=False)
+        for s in self.eqs:
+            pipe.get(k_flow(s.sid))
+        for s, raw in zip(self.eqs, await pipe.execute()):
+            d = bus.loads(raw) if raw else None
+            if d and d.get("day") == day.isoformat():
+                s.tape = Tape.from_state(d.get("tape"))
+        self.ledger.start_day(day.isoformat())
+        self.stalled_s = 0.0
+        self.stall_from = 0.0
+        asyncio.create_task(self.refresh_edge())
         asyncio.create_task(self.refresh_swing(initial=True))
         if n_hist:
             asyncio.create_task(self.nn.prepare(day))     # the 09:30 model's daily context, in a worker process
@@ -255,6 +302,8 @@ class Engine:
                     if self.day != day:
                         await self.new_day(day)
                     self.clock = clock
+                    if batch["p"]:
+                        self.last_packet_clock = clock
                     for p in batch["p"]:
                         st = self.states.get(p.get("sid"))
                         if st is not None:
@@ -263,11 +312,16 @@ class Engine:
 
     async def new_day(self, day):
         log.info("new trading day %s", day)
+        if self.ledger.day:
+            self.ledger.save()
         for s in self.states.values():
             s.bars.clear()
             s.orh = s.orl = 0.0
             s.lock_px = 0.0
             s.open = s.high = s.low = 0.0
+            s.trade_ts = 0.0
+            if s.tape is not None:
+                s.tape.reset()
         self.top = {"locked": False}
         self.scorecard_done = False
         await self.load_day_context(day)
@@ -332,6 +386,15 @@ class Engine:
         scores = {s.symbol: self.news.score(s.symbol, self.clock, session_open) for s in self.eqs}
         rows = intraday.rank(self.eqs, self.futs_by_symbol, self.nifty_chg(), m, scores, self.cfg,
                              settings.or_minutes)
+        # tape order flow and "no trade for N s" next to each stock (shown, not ranked on: flow is untested)
+        self.tapes = {s.symbol: s.tape.summary(s.vol) for s in self.eqs if s.tape is not None}
+        live = phase(from_epoch(self.clock)) == "OPEN"
+        for r in rows:
+            st = self.eq_by_symbol.get(r["symbol"])
+            t = self.tapes.get(r["symbol"]) or {}
+            r["buy_pct"], r["cvd_pct"], r["flow_cov"] = t.get("buy_pct"), t.get("cvd_pct"), t.get("cov")
+            r["poc"] = t.get("poc")
+            r["quiet_s"] = int(st.quiet_s(self.clock, session_open)) if live and st else 0
         return rows
 
     async def maybe_lock(self):
@@ -359,6 +422,10 @@ class Engine:
             log.warning("no lock today: only %d of %d stocks moved from the previous close by %s", moved, len(priced),
                         settings.lock_time)
             return
+        if self.feed.get("state") == "stalled":
+            # the feed died after the open: never lock on frozen prices — wait for it (after LOCK_GRACE_S the day is
+            # marked missed instead)
+            return
         longs = intraday.pick(self.rows, self.cfg, "long")
         shorts = intraday.pick(self.rows, self.cfg, "short")
         lock_px = {str(s.sid): s.ltp for s in self.eqs if s.ltp}
@@ -375,6 +442,7 @@ class Engine:
             "abstained": {"long": self.cfg.top_n - len(longs), "short": self.cfg.top_n - len(shorts)},
         }
         self.top["neural"] = await self._neural_picks(dt.date())
+        self._ledger_picks()
         await self.r.set(bus.k_top(dt.date().isoformat()), bus.dumps(self.top), ex=7 * 86400)
         await bus.publish_event(self.r, "event", {"kind": "LOCK", "msg": f"Top picks locked at {settings.lock_time}",
                                                   "long": [p["symbol"] for p in self.top["long"]],
@@ -433,7 +501,19 @@ class Engine:
         if not self.nn.ready_for(day) or dt_time(from_epoch(self.clock)) >= MARKET_CLOSE:
             return
         self.top["neural"] = await self._neural_picks(day)
+        self._ledger_picks()
         await self.r.set(bus.k_top(day.isoformat()), bus.dumps(self.top), ex=7 * 86400)
+
+    def _ledger_picks(self):
+        """Log the locked picks (and the neural ones, when made) in the outcome ledger, entered at the lock."""
+        lock_ts = float(self.top.get("lock_ts") or self.clock)
+        lock_m = (lock_ts - at(from_epoch(lock_ts).date(), MARKET_OPEN).timestamp()) / 60.0
+        for side in ("long", "short"):
+            self.ledger.add_picks("top5", self.top.get(side, []), side, lock_ts, lock_m, self.tapes)
+        nn = self.top.get("neural") or {}
+        if nn.get("status") == "ok":
+            for side in ("long", "short"):
+                self.ledger.add_picks("nn", nn.get(side, []), side, lock_ts, lock_m, self.tapes)
 
     def _pick_view(self, r: dict, side: str) -> dict:
         s = self.eq_by_symbol[r["symbol"]]
@@ -581,7 +661,7 @@ class Engine:
         green = sum(1 for p in self.top.get("long", [])
                     if self.eq_by_symbol[p["symbol"]].ltp > p["entry"])
         card = {"date": dt.date().isoformat(), "ic": safe(ic, 3) if ic == ic else None,
-                "n_long": len(longs), "long_green": green, **st,
+                "n_long": len(longs), "long_green": green, **st, "feed_stalled_s": round(self.stalled_s),
                 "excess_long": safe(st.get("long_avg", 0) - st.get("universe_avg", 0)),
                 "picks": longs, "shorts": [p["symbol"] for p in self.top.get("short", [])]}
         nn = self.top.get("neural") or {}
@@ -608,6 +688,103 @@ class Engine:
         self.scorecard_done = True
         await bus.publish_event(self.r, "event", {"kind": "SCORECARD", "msg": "Daily scorecard recorded", "card": card})
         log.info("scorecard %s", card)
+
+    # ------------------------------------------------------------------ feed health
+    def feed_health(self) -> dict:
+        """STALLED when no packet arrived for STALL_S seconds, or (from 09:17) when fewer than BREADTH_DEAD of the
+        priced stocks traded in the last minute — a feed can trickle one stock while the rest die. Also how many
+        stocks have not traded for QUIET_S seconds, and the ingestor's websocket watchdog figures."""
+        dt = from_epoch(self.clock)
+        ing = self.ingestor_feed or {}
+        out = {"state": "idle", "age": round(self.clock - self.last_packet_clock, 1) if self.last_packet_clock else None,
+               "active": 0, "of": 0, "quiet": 0, "stalled_s": round(self.stalled_s),
+               "silent_reconnects": ing.get("silent_reconnects", 0), "note": ing.get("last_error", "")}
+        if phase(dt) != "OPEN":
+            self.stall_from = 0.0
+            return out
+        so = at(dt.date(), MARKET_OPEN).timestamp()
+        priced = [s for s in self.eqs if s.ltp]
+        out["of"] = len(priced)
+        out["active"] = sum(1 for s in priced if s.trade_ts and self.clock - s.trade_ts <= 60)
+        out["quiet"] = sum(1 for s in priced if s.quiet_s(self.clock, so) >= QUIET_S)
+        minute = (self.clock - so) / 60.0
+        reason = ""
+        age = self.clock - max(self.last_packet_clock, so)     # from 09:15 at the earliest: the pre-open's quiet
+        if age > STALL_S:                                       # 09:08–09:15 is not a stall
+            reason = f"no market data for {age:.0f} s"
+        elif minute >= 2 and priced and out["active"] < BREADTH_DEAD * len(priced):
+            reason = f"only {out['active']} of {len(priced)} stocks traded in the last minute"
+        out["state"] = "stalled" if reason else "ok"
+        out["reason"] = reason
+        if reason:
+            if not self.stall_from:
+                self.stall_from = self.clock
+                log.warning("feed STALLED: %s", reason)
+            self.stalled_s += max(0.0, self.clock - (self._stall_t or self.clock))
+            out["since"] = self.stall_from
+        elif self.stall_from:
+            log.info("feed recovered after %.0f s", self.clock - self.stall_from)
+            self.stall_from = 0.0
+        self._stall_t = self.clock
+        out["stalled_s"] = round(self.stalled_s)
+        return out
+
+    # ------------------------------------------------------------------ outcome ledger
+    async def ledger_step(self, dt, ph: str):
+        """Log today's new ideas, follow their outcomes, keep the day file current; the report after the close."""
+        day = dt.date().isoformat()
+        if self.ledger.day != day:
+            return
+        m = self.minute()
+        if ph == "OPEN" and self.feed.get("state") != "stalled":
+            self.ledger.detect(self.rows, m, self.clock, self.tapes, settings.or_minutes)
+        closed = dt_time(dt) >= MARKET_CLOSE
+        final = closed and self._ledger_final != day
+        if (time.monotonic() - self._ledger_t >= LEDGER_EVERY_S or final) and not self._ledger_busy:
+            self._ledger_t = time.monotonic()
+            # a copy of the bars of the stocks with open ideas, then the evaluation in a worker thread (a few hundred
+            # ideas × a day of bars would otherwise hold up the publish loop)
+            want = {s["symbol"] for s in self.ledger.signals if not s.get("done")}
+            bars = {s.symbol: [(k, list(b)) for k, b in sorted(s.bars.items())] for s in self.eqs
+                    if s.symbol in want and s.bars}
+            self._ledger_busy = True
+            try:
+                await asyncio.to_thread(self.ledger.update, bars, min(m, float(ledger_mod.SESSION)), closed)
+            finally:
+                self._ledger_busy = False
+            if closed and self._ledger_final != day and self.ledger.signals:
+                self._ledger_final = day
+                self.ledger.save()
+                self._edge_t = 0.0                 # the finished day goes into the report now
+                log.info("ledger: %d ideas finalised for %s", len(self.ledger.signals), day)
+            await self.r.set(KEY_EDGE_TODAY, bus.dumps({"day": day, "ts": self.clock, "minute": safe(m, 1),
+                                                        "signals": self.ledger.signals}), ex=3 * 86400)
+        if time.monotonic() - self._ledger_saved >= 60:
+            self._ledger_saved = time.monotonic()
+            await asyncio.to_thread(self.ledger.save)
+        if time.monotonic() - self._edge_t >= EDGE_EVERY_S:
+            asyncio.create_task(self.refresh_edge())
+
+    async def refresh_edge(self):
+        """Recompute the edge report from the finished day files (in a worker thread)."""
+        if self._edge_busy:
+            return
+        self._edge_busy = True
+        self._edge_t = time.monotonic()
+        try:
+            end = from_epoch(self.clock).date()
+            closed = dt_time(from_epoch(self.clock)) >= MARKET_CLOSE
+            root = self.ledger.root
+
+            def build():
+                hist = ledger_mod.load_history(root, end, include_end=closed)
+                return ledger_mod.report(hist, end + timedelta(days=1) if closed else end)
+            rep = await asyncio.to_thread(build)
+            await self.r.set(KEY_EDGE_REPORT, bus.dumps(rep))
+        except Exception:
+            log.exception("edge report failed")
+        finally:
+            self._edge_busy = False
 
     async def refresh_swing(self, initial: bool = False):
         try:
@@ -654,10 +831,14 @@ class Engine:
             return
         dt = from_epoch(self.clock)
         ph = phase(dt)
+        if tick % 5 == 0:
+            st = bus.loads(await self.r.get(bus.k_status("ingestor")) or b"{}") or {}
+            self.ingestor_feed = st.get("feed") or {}
+        self.rows = self.compute_rank()
+        self.feed = self.feed_health()
         await bus.publish_snapshot(self.r, "clock", {"ts": self.clock, "phase": ph, "date": dt.date().isoformat(),
                                                      "time": dt.strftime("%H:%M:%S"), "source": settings.data_source,
-                                                     "minute": safe(self.minute(), 1)})
-        self.rows = self.compute_rank()
+                                                     "minute": safe(self.minute(), 1), "feed": self.feed})
         await self.maybe_lock()
         await self.maybe_neural_late()
         await self.maybe_scorecard()
@@ -673,7 +854,8 @@ class Engine:
         slim = [{k: r[k] for k in ("sid", "symbol", "sector", "ltp", "chg", "gap", "rvol", "resid", "vwap_atr",
                                    "or_pos", "orb", "oi_tag", "oi_chg", "news", "news_type", "headline", "obi",
                                    "turnover", "score", "score_s", "rank", "eligible", "f", "atr_pct", "vwap",
-                                   "orh", "orl", "high", "low", "open", "pc")} for r in self.rows]
+                                   "orh", "orl", "high", "low", "open", "pc", "buy_pct", "cvd_pct", "flow_cov",
+                                   "poc", "quiet_s")} for r in self.rows]
         if tick % 2 == 0:   # the full cross-section (~90 KB) every 2 s keeps phones on mobile data happy
             await bus.publish_snapshot(self.r, "rank", {"ts": self.clock, "minute": safe(self.minute(), 1),
                                                         "rows": slim, "weights": self.cfg.weights})
@@ -706,8 +888,12 @@ class Engine:
                 if s.dirty and s.bars:
                     pipe.set(bus.k_bars(s.sid), bus.dumps({"day": day, "bars": s.bars_list(), "orh": s.orh,
                                                            "orl": s.orl, "vwap": s.vwap}), ex=2 * 86400)
+                    if s.tape is not None and s.tape.n:
+                        pipe.set(k_flow(s.sid), bus.dumps({"day": day, "tape": s.tape.state(), "vol": s.vol}),
+                                 ex=2 * 86400)
                     s.dirty = False
             await pipe.execute()
+        await self.ledger_step(dt, ph)
         if tick % 60 == 30:
             asyncio.create_task(self.refresh_swing())
         if tick % 2 == 0:
@@ -716,6 +902,10 @@ class Engine:
                 "ranked": len(self.rows), "news": len(self.news.items), "chains": list(self.chain_cache),
                 "swing_rows": len(self.swing_rows), "locked": self.top.get("locked", False), "updated": time.time(),
                 "weights": self.cfg.weights}), ex=30)
+
+
+def k_flow(key: int) -> str:
+    return f"td:flow:{key}"            # today's tape order flow by instrument key (Tape.state + day volume)
 
 
 def _swing_stats(eq_daily: dict) -> dict:
