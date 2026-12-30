@@ -1,8 +1,10 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { PriceChart } from "../components/Chart";
+import { TapeLadder } from "../components/TapeLadder";
 import { Empty, Panel, Seg, Spark, ZBar } from "../components/ui";
 import { api } from "../lib/api";
 import { BUILDUP, cls, compact, crore, eventLabel, fx, pct, px, signed } from "../lib/format";
+import { dur } from "../lib/feed";
 import { useLive } from "../lib/store";
 import type { Depth, Pick, RankRow } from "../lib/types";
 
@@ -101,7 +103,8 @@ function TopPicks() {
 
 /* ---------------------------------------------------------------- ranking */
 
-type SortKey = "score" | "chg" | "gap" | "rvol" | "resid" | "vwap_atr" | "orb" | "oi_chg" | "news" | "turnover" | "score_s";
+type SortKey = "score" | "chg" | "gap" | "rvol" | "resid" | "vwap_atr" | "orb" | "oi_chg" | "news" | "turnover" | "score_s" | "buy_pct";
+const QUIET_S = 120;      // no trade for this long: the NO TRADE tag (the price shown is the last trade)
 
 const Row = memo(function Row({ r, sel, onSel, side }: { r: RankRow; sel: boolean; onSel: (s: string) => void; side: "long" | "short" }) {
   const prev = useRef(r.ltp);
@@ -119,7 +122,9 @@ const Row = memo(function Row({ r, sel, onSel, side }: { r: RankRow; sel: boolea
   return (
     <tr className={`${sel ? "sel" : ""} ${r.eligible ? "" : "dim"}`} onClick={() => onSel(r.symbol)} aria-selected={sel}>
       <td className="rank-n">{r.rank}</td>
-      <td className="sym">{r.symbol}<small>{r.sector}</small></td>
+      <td className="sym">{r.symbol}<small>{r.sector}</small>
+        {(r.quiet_s ?? 0) >= QUIET_S && <span className="chip warn quiet-tag" title={`No trade for ${dur(r.quiet_s)} — the price is the last trade`}>NO TRADE {dur(r.quiet_s)}</span>}
+      </td>
       <td className={flash}>{px(r.ltp)}</td>
       <td className={cls(r.chg)}>{pct(r.chg)}</td>
       <td className={cls(r.gap)}>{signed(r.gap)}%</td>
@@ -129,7 +134,12 @@ const Row = memo(function Row({ r, sel, onSel, side }: { r: RankRow; sel: boolea
       <td className="opt">{r.orb >= 1 ? <span className="chip up">BRK ▲</span> : r.orb <= -1 ? <span className="chip down">BRK ▼</span> : <span className="muted">{fx(r.or_pos * 100, 0)}%</span>}</td>
       <td>{bu ? <span className={`chip ${bu.cls}`} title={`${bu.long} · OI ${signed(r.oi_chg, 1)}%`}>{bu.label} {signed(r.oi_chg, 1)}%</span> : <span className="muted">—</span>}</td>
       <td title={r.headline ? `${r.headline} (score ${signed(r.news, 2)})` : ""}>{Math.abs(r.news) > 0.05 ? <span className={`chip ${r.news > 0 ? "up" : "down"}`}>{r.news > 0 ? "▲" : "▼"} {eventLabel(r.news_type)}</span> : <span className="muted">—</span>}</td>
-      <td className="muted opt">{fx(r.turnover, 0)}</td>
+      <td className="opt" title={r.buy_pct === null || r.buy_pct === undefined ? "No tape reading yet"
+        : `Bought ${fx(r.buy_pct, 0)}% of the classified volume (tick-rule estimate, ${fx(r.flow_cov ?? 0, 0)}% of today's volume covered) — not a ranked or tested factor`}>
+        {r.buy_pct === null || r.buy_pct === undefined ? <span className="muted">—</span>
+          : <span className={r.buy_pct >= 55 ? "up" : r.buy_pct <= 45 ? "down" : "muted"}>{fx(r.buy_pct, 0)}%</span>}
+      </td>
+      <td className="muted opt opt-wide">{fx(r.turnover, 0)}</td>
       <td style={{ width: 110 }}>
         <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
           <ZBar v={score} max={2.5} title="Composite score" />
@@ -155,10 +165,11 @@ function RankTable() {
     if (filter === "news") rs = rs.filter((r) => Math.abs(r.news) > 0.05);
     if (sector) rs = rs.filter((r) => r.sector === sector);
     const k = sort.k === "score" && side === "short" ? "score_s" : sort.k;
-    return [...rs].sort((a, b) => ((a[k] as number) - (b[k] as number)) * sort.d);
+    const val = (r: RankRow) => (r[k] ?? 50) as number;          // no tape reading sorts as balanced
+    return [...rs].sort((a, b) => (val(a) - val(b)) * sort.d);
   }, [rank, filter, sector, sort, side]);
-  const th = (k: SortKey, label: string, title?: string, opt = false) => (
-    <th className={`sortable ${opt ? "opt" : ""}`} title={title} aria-sort={sort.k === k ? (sort.d < 0 ? "descending" : "ascending") : "none"}
+  const th = (k: SortKey, label: string, title?: string, opt: boolean | string = false) => (
+    <th className={`sortable ${opt === true ? "opt" : opt || ""}`} title={title} aria-sort={sort.k === k ? (sort.d < 0 ? "descending" : "ascending") : "none"}
       onClick={() => setSort((s) => ({ k, d: s.k === k ? ((-s.d) as 1 | -1) : -1 }))}>{label}</th>
   );
   return (
@@ -184,7 +195,9 @@ function RankTable() {
               {th("chg", "Chg")}{th("gap", "Gap")}{th("rvol", "RVOL", "Volume vs the same minute over the last 14 sessions")}
               {th("resid", "RS", "Return minus beta × NIFTY")}{th("vwap_atr", "VWAPσ", "Distance from VWAP in ATR units", true)}
               {th("orb", "OR", "Opening-range position / breakout", true)}{th("oi_chg", "OI", "Futures OI build-up")}
-              {th("news", "News", "Decayed catalyst score")}{th("turnover", "₹ Cr", "Turnover today, ₹ crore", true)}{th("score", "Score")}
+              {th("news", "News", "Decayed catalyst score")}
+              {th("buy_pct", "Flow", "Tape order flow: share of today's classified volume that was bought (an estimate, not ranked on)", true)}
+              {th("turnover", "₹ Cr", "Turnover today, ₹ crore", "opt opt-wide")}{th("score", "Score")}
             </tr>
           </thead>
           <tbody>
@@ -293,6 +306,11 @@ function FactorView({ row }: { row: RankRow | undefined }) {
         <dt>Turnover</dt><dd>{crore(row.turnover)}</dd>
       </dl>
       {row.headline && <div className="banner" style={{ borderTop: "1px solid var(--border)" }}><b className="amber">{row.news_type}</b> · {row.headline}</div>}
+      <div className="panel-head" style={{ background: "transparent", borderTop: "1px solid var(--border)" }}>
+        <span className="panel-code">TAPE</span><span className="panel-title">Volume at price</span>
+        <span className="panel-sub">who traded where today (estimate)</span>
+      </div>
+      <TapeLadder symbol={row.symbol} />
     </div>
   );
 }

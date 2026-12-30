@@ -50,6 +50,7 @@ html.basic-root #root { height: auto; min-height: 100%; }
 .b-nav-icon { display: none; }
 .b-nav button.on::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 2px; border-radius: 2px; background: var(--b-accent); }
 .b-banner { background: var(--b-warn-bg); color: var(--b-warn); text-align: center; padding: 6px 12px; font-size: 13px; }
+.b-banner.stalled { background: var(--b-down-bg); color: var(--b-down); font-weight: 600; }
 
 /* ---- page */
 .b-main { max-width: 1240px; margin: 0 auto; padding: 22px 20px 32px; }
@@ -276,3 +277,10 @@ html.basic-root #root { height: auto; min-height: 100%; }
 }
 .b-foot { padding-bottom: max(24px, env(safe-area-inset-bottom)); }
 @media (prefers-reduced-motion: reduce) { .basic * { scroll-behavior: auto !important; } }
+
+/* the outcome ledger's track record on the Ideas page */
+.b-record { display: block; font-size: 12px; font-weight: 600; margin-top: 2px; }
+.b-record.holding { color: var(--b-up); }
+.b-record.fading, .b-record.no-edge { color: var(--b-down); }
+.b-record.weakening { color: var(--b-warn); }
+.b-record.unclear, .b-record.collecting { color: var(--b-muted); font-weight: 500; }

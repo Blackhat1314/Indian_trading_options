@@ -665,6 +665,77 @@ each day's close, so early moves mean-revert by construction.
 
 ---
 
+## EDGE desk (Alt+E): what happened after every idea
+
+Every idea the terminal shows is logged in an **outcome ledger** (`td/analytics/ledger.py`, day files in
+`data/ledger/`). That covers the 09:30 TOP5 and neural picks, and each Ideas scan from the Basic view
+(breaking out, volume rocketing, beating or lagging the market, gap up holding, buyers in control, in the news,
+and the futures build-ups). A stock is logged the first time each day it qualifies, at its price then, with the
+idea's side. Then the ledger follows the price:
+
+* the move **5, 15, 30 and 60 minutes** later and **to the close**, the best and worst move, and whether the
+  reference **target or stop traded first**. A minute that touches both counts as the stop. A horizon with no
+  bar near its time stays empty; it is never filled from a later price.
+* a **control trade**: the same stock, side and risk, entered at the open of a **random later minute** of the
+  same session. **Edge = idea − control**, to the close. Beating zero is not enough, because the day's drift
+  lifts everything. An idea earns trust only by beating random timing.
+* Returns are net of a 0.06% round trip. Standard errors are **clustered by day**, because ideas fire in bunches
+  on the same day and counting them as independent would overstate the evidence.
+
+The desk shows every idea's record, a week-by-week chart and a **decay verdict** comparing the last 4 weeks
+with the whole record:
+
+| Verdict | Meaning |
+|---|---|
+| holding | clearly beats random timing now (≥ 2 standard errors) |
+| weakening | it did over the record; lately it trails, not yet clearly |
+| fading | it did over the record; lately it clearly doesn't. It may have stopped working |
+| no edge | has not beaten random timing over the record |
+| unclear | within noise |
+| collecting | fewer than 8 days or 30 finished ideas in the last 4 weeks |
+
+It also breaks each idea down by time of day and by **tape order flow at the signal** (did buyers or sellers lean
+the idea's way?), so you can measure whether flow adds anything before giving it weight. Basic's Ideas page
+shows the same record in one plain sentence per idea.
+
+**Start with history** instead of waiting weeks for live days to pile up. The script replays the lake minute
+by minute through the live ranker and idea rules:
+
+```bash
+python research/ledger_backfill.py --days 120                       # plain Python
+docker compose run --rm tools python /app/research/ledger_backfill.py --days 120   # Docker
+```
+
+Replayed days are marked as such. History has no headlines, OI or ticks, so the news and futures ideas, the
+OI/news factors and the flow split come from live days only. A day with a live file is never overwritten. The
+analytics worker folds new days into the report within 15 minutes.
+
+## Feed health, next-month OI and tape order flow
+
+* **Dead-feed watchdog.** A websocket can stay open while the feed behind it dies: no close, no error, just
+  fewer and fewer ticks. While NSE is open, each Dhan connection counts how many of its instruments ticked in
+  the last minute. It drops the socket when none did, or when fewer than 10% of the day's best breadth still
+  ticks. Each reconnect that brings nothing back waits longer before it is judged again (45 s, 90 s, 180 s, then
+  every 5 min), so a real exchange halt is not hammered. In session hours the ingestor also sends a heartbeat
+  every second when nothing arrives, so the market clock keeps moving and a dead feed shows up as ageing prices.
+* **STALLED badge.** The header shows `STALLED 42s` and the status bar shows `EXCHANGE FEED STALLED` when no
+  packet arrived for 30 s (counted from 09:15) or fewer than 10% of stocks traded in the last minute. Basic shows a
+  red banner. The 09:30 lock **waits** for a stalled feed, and is skipped after 10 minutes, rather than lock on
+  frozen prices. The scorecard records how long the feed was stalled that day. A stock with no trade for 2+
+  minutes gets a `NO TRADE 3m` tag in the ranking.
+* **Futures OI = near + next month.** In the rollover week traders move positions from the expiring month to the
+  next. The near month alone would read that as long unwinding or short covering. The ingestor now subscribes
+  both contracts (`FUT` and `FUT2`) and the build-up board, the ranker's OI factor and the alerts use the sum.
+  The F&O board's tooltip shows the split.
+* **Tape order flow** (`td/analytics/tape.py`). Each equity's trades are classified with the tick rule: above the
+  previous trade means bought, below means sold, unchanged means the same side as before. From that come the
+  **buy share**, **CVD** and a **volume-at-price ladder** with its point of control and 70% value area (the
+  INTRADAY desk's WHY panel, the Flow column, the Basic stock page). It is an **estimate**. Dhan's quote packets
+  are snapshots, not every print, and carry no bid/ask for equities. It covers only what this process saw; a
+  restart keeps the saved state. It is **not ranked on**, and the EDGE desk's flow split exists to test it first.
+
+---
+
 ## Swing, F&O and SMC
 
 * **Swing setups** (daily bars plus today's live bar): breakout (20-day high on ≥1.5× volume), VCP
@@ -691,8 +762,9 @@ each day's close, so early moves mean-revert by construction.
 | `Alt+Q` | QUANT desk |
 | `Alt+N` | NEURAL desk |
 | `Alt+P` | PAPER TRADE desk (`1`…`5` switch its views) |
+| `Alt+E` | EDGE desk (the outcome ledger) |
 | `RELIANCE` ⏎ | load a symbol into chart and depth (on a research desk: into that desk) |
-| `TOP5` `MKT` `FNO` `SWING` `NEWS` `ALRT` `GEO` `AI` `SCRN` `MC` `QUANT` | open a desk |
+| `TOP5` `MKT` `FNO` `SWING` `NEWS` `ALRT` `GEO` `AI` `SCRN` `MC` `QUANT` `EDGE` | open a desk |
 | `CHAIN BANKNIFTY` | option chain for an underlying |
 | `HELP` | shortcuts |
 | `F1` `F2` `F3` / `Alt+1`…`3` on /admin | USERS · HISTORY · SYSTEM (Dhan token, services, scorecard) |
@@ -710,7 +782,8 @@ backend/td/
   services/            ingestor.py · analytics.py · geo.py · gateway.py · paper.py (+ paper_api.py) · recorder.py ·
                        bootstrap.py (auto history)
   geo/                 world-event sources (GDELT, FIRMS, AIS, ADS-B, PortWatch, GPR, FRED), simulator, risk/impact engine, sites
-  analytics/           intraday ranker · option math · SMC · swing · news · market breadth · alerts
+  analytics/           intraday ranker · option math · SMC · swing · news · market breadth · alerts ·
+                       tape (order flow from the tape) · ledger (outcome ledger, random-timing control, decay verdicts)
   research/            research desks: tsmath (GARCH, Kalman, HMM, bootstrap…) · montecarlo · quant ·
                        screener (Screener.in) · llm (Claude / OpenAI-compatible) · ai (the analyst) · data
   neural/              NeuralEdge: fundamentals (point-in-time) · news (archive features) · minute (1-minute day
@@ -725,12 +798,12 @@ backend/tests/         pytest (packet layouts, BS/IV, SMC non-repainting, ranker
                        Dhan token keeper (renewal, TOTP, followers, admin API),
                        research maths, Monte Carlo calibration, quant causality, Screener parser, AI client & analyst, research API)
 backfill/backfill.py   5-year history tool
-research/              evaluate_intraday.py (walk-forward backtest + weight fitting) · neural_export.py (server) ·
-                       neural_train.py (PC)
+research/              evaluate_intraday.py (walk-forward backtest + weight fitting) · ledger_backfill.py (history
+                       replay into the outcome ledger) · neural_export.py (server) · neural_train.py (PC)
 scripts/               mock_dhan.py (local fake Dhan for testing the live path) · dev.sh
 frontend/              React 19 + TypeScript + lightweight-charts terminal; MapLibre GL map for the GEO desk
 run.py                 one-command launcher · docker-compose.yml · Dockerfile · .env.example
-data/                  lake/ recorder/ scorecards/ research/ config/   (created at runtime)
+data/                  lake/ recorder/ scorecards/ ledger/ research/ config/   (created at runtime)
 ```
 
 Tests: `cd backend && python -m pytest -q`

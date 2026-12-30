@@ -45,6 +45,7 @@ class Publisher:
         self.stats = {"packets": 0, "batches": 0, "pps": 0.0, "news": 0, "chains": 0}
         self._t0 = time.monotonic()
         self._n0 = 0
+        self._last_flush = 0.0
 
     def add(self, packets: list[dict], clock: float | None = None) -> None:
         if clock is not None:
@@ -64,6 +65,7 @@ class Publisher:
     async def flush(self) -> None:
         if not self.buf:
             return
+        self._last_flush = time.monotonic()
         batch, self.buf = self.buf, []
         self.stats["packets"] += len(batch)
         self.stats["batches"] += 1
@@ -77,6 +79,16 @@ class Publisher:
         if now - self._t0 >= 2:
             self.stats["pps"] = round((self.stats["packets"] - self._n0) / (now - self._t0), 1)
             self._t0, self._n0 = now, self.stats["packets"]
+
+    async def heartbeat(self, clock: float, every: float = 1.0) -> None:
+        """An empty batch when nothing arrived for `every` seconds: the analytics clock keeps moving with real time,
+        so a dead feed shows up as ageing prices ("STALLED 42s") instead of a frozen clock that looks live."""
+        if self.buf or time.monotonic() - self._last_flush < every:
+            return
+        self._last_flush = time.monotonic()
+        self.clock = clock
+        await self.r.xadd(bus.STREAM_TICKS, {"b": bus.dumps({"ts": clock, "p": []})},
+                          maxlen=settings.stream_maxlen, approximate=True)
 
     async def news(self, items: list[dict]) -> None:
         for it in items:
@@ -199,7 +211,8 @@ async def run_dhan(r, universe: Universe, pub: Publisher, stop: asyncio.Event) -
 
     subs: list[Sub] = []
     for i in universe.instruments:
-        mode = {"IDX": C.REQ_SUB_TICKER, "EQ": C.REQ_SUB_QUOTE, "FUT": C.REQ_SUB_FULL}.get(i.kind, C.REQ_SUB_QUOTE)
+        mode = {"IDX": C.REQ_SUB_TICKER, "EQ": C.REQ_SUB_QUOTE, "FUT": C.REQ_SUB_FULL,
+                "FUT2": C.REQ_SUB_FULL}.get(i.kind, C.REQ_SUB_QUOTE)
         subs.append(Sub(i.seg, i.sid, mode))
 
     async def on_packets(pkts: list[dict]) -> None:
@@ -213,6 +226,8 @@ async def run_dhan(r, universe: Universe, pub: Publisher, stop: asyncio.Event) -
     async def flusher():
         while not stop.is_set():
             await pub.flush()
+            if phase(now_ist()) != "CLOSED":       # session hours only: overnight the desks keep yesterday's view
+                await pub.heartbeat(time.time())
             pub.recorder.maybe_flush(pub.clock)
             await asyncio.sleep(0.1)
 
@@ -330,7 +345,10 @@ async def run_dhan(r, universe: Universe, pub: Publisher, stop: asyncio.Event) -
                 "mode": "dhan", "plan": settings.dhan_plan, "pid": os.getpid(), "clock": time.time(),
                 "phase": phase(now_ist()), "instruments": len(universe.instruments), "stats": pub.stats,
                 "feed": {"connected": feed.stats.connected, "reconnects": feed.stats.reconnects,
-                         "messages": feed.stats.messages, "last_error": feed.stats.last_error},
+                         "messages": feed.stats.messages, "last_error": feed.stats.last_error,
+                         "silent_reconnects": feed.stats.silent_reconnects,
+                         "age_s": round(time.time() - feed.stats.last_packet, 1) if feed.stats.last_packet else None,
+                         "breadth": feed.stats.breadth},
                 "rest_calls": rest.calls, "data_budget_used": await rest.data_budget.used(),
                 "data_budget_limit": settings.limit_data_per_day, "token": keeper.brief(),
                 "recorder_rows": pub.recorder.rows_written, "updated": time.time(),

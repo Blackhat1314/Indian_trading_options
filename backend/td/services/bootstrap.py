@@ -32,6 +32,7 @@ HIST = {  # kind/segment -> (exchangeSegment, instrument) for the historical API
     ("EQ", "NSE_EQ"): ("NSE_EQ", "EQUITY"),
     ("IDX", "IDX_I"): ("IDX_I", "INDEX"),
     ("FUT", "NSE_FNO"): ("NSE_FNO", "FUTSTK"),
+    ("FUT2", "NSE_FNO"): ("NSE_FNO", "FUTSTK"),     # next-month stock future (previous OI only)
     ("MACRO", "MCX_COMM"): ("MCX_COMM", "FUTCOM"),
     ("MACRO", "NSE_CURRENCY"): ("NSE_CURRENCY", "FUTCUR"),
 }
@@ -114,13 +115,13 @@ class HistoryBootstrap:
         await self._run("daily bars", insts, one)
 
     async def futures_prev(self, today: date):
-        """Yesterday's close and open interest for each near-month future (F&O build-up board)."""
-        insts = [i for i in self.universe.instruments if i.kind in ("FUT", "MACRO") and (i.kind, i.seg) in HIST]
+        """Yesterday's close and open interest for each near- and next-month future (F&O build-up board)."""
+        insts = [i for i in self.universe.instruments if i.kind in ("FUT", "FUT2", "MACRO") and (i.kind, i.seg) in HIST]
 
         async def one(i: Instrument):
             seg, kind = HIST[(i.kind, i.seg)]
             payload = await self._call(self.rest.daily(i.sid, seg, kind, today - timedelta(days=12), today, oi=True,
-                                                       expiry_code=0))
+                                                       expiry_code=1 if i.kind == "FUT2" else 0))
             df = bars_from_dhan(payload or {})
             if df.empty:
                 return

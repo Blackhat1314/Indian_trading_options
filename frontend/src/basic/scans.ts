@@ -89,14 +89,14 @@ export const SCANS: Scan[] = [
   },
   {
     id: "lb", name: "Futures: bets on a rise", tags: ["F&O", "Open interest", "Today"], when: "today",
-    desc: "Price up and futures open interest up — traders are adding positions that gain if it rises.",
-    rows: (d) => d.fno.filter((r) => r.tag === "LB").sort((a, b) => b.oi_chg - a.oi_chg).slice(0, 25)
+    desc: "Price up and futures open interest up 1% or more — traders are adding positions that gain if it rises.",
+    rows: (d) => d.fno.filter((r) => r.tag === "LB" && r.oi_chg >= 1).sort((a, b) => b.oi_chg - a.oi_chg).slice(0, 25)
       .map((r) => ({ symbol: r.symbol, sector: r.sector, price: r.ltp, chg: r.chg, why: `${chipText("LB")} · OI +${r.oi_chg.toFixed(1)}%` })),
   },
   {
     id: "sb", name: "Futures: bets on a fall", tags: ["F&O", "Open interest", "Today"], when: "today",
-    desc: "Price down and futures open interest up — traders are adding positions that gain if it falls.",
-    rows: (d) => d.fno.filter((r) => r.tag === "SB").sort((a, b) => b.oi_chg - a.oi_chg).slice(0, 25)
+    desc: "Price down and futures open interest up 1% or more — traders are adding positions that gain if it falls.",
+    rows: (d) => d.fno.filter((r) => r.tag === "SB" && r.oi_chg >= 1).sort((a, b) => b.oi_chg - a.oi_chg).slice(0, 25)
       .map((r) => ({ symbol: r.symbol, sector: r.sector, price: r.ltp, chg: r.chg, why: `${chipText("SB")} · OI +${r.oi_chg.toFixed(1)}%` })),
   },
   ...(["BREAKOUT", "PULLBACK", "VCP", "MOMENTUM"] as const).map((k) => ({

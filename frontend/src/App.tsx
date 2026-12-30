@@ -21,6 +21,7 @@ const MonteCarlo = lazy(() => import("./desks/MonteCarlo"));
 const Quant = lazy(() => import("./desks/Quant"));
 const Neural = lazy(() => import("./desks/Neural"));
 const Paper = lazy(() => import("./desks/Paper"));
+const Edge = lazy(() => import("./desks/Edge"));
 const BasicApp = lazy(() => import("./basic/BasicApp"));
 
 const BASE_TOPICS = ["clock", "market", "top", "quotes", "geo:risk"];
@@ -38,6 +39,7 @@ const DESK_TOPICS: Record<DeskId, string[]> = {
   quant: [],
   neural: [],
   paper: ["paper"], // public signals snapshot; the account itself is polled over REST (per user)
+  edge: [],         // the outcome ledger: REST (/api/edge), polled
 };
 const BASIC_TOPICS = ["rank", "fno", "swing"];   // Basic mode's ideas and stock pages read these
 
@@ -132,6 +134,7 @@ export default function App() {
               {desk === "quant" && <Quant />}
               {desk === "neural" && <Neural />}
               {desk === "paper" && <Paper />}
+              {desk === "edge" && <Edge />}
             </Suspense>
           </DeskBoundary>
         </div>

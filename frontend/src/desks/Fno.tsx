@@ -22,14 +22,15 @@ function BuildTable({ tag, rows, count }: { tag: "LB" | "SB" | "SC" | "LU"; rows
       <div className="panel-body">
         {rows.length === 0 ? <Empty>None</Empty> : (
           <table className="tbl">
-            <thead><tr><th className="l">Future</th><th>LTP</th><th>Chg</th><th title="Open-interest change vs yesterday">ΔOI</th><th title="Open interest value, ₹ crore">OI ₹Cr</th></tr></thead>
+            <thead><tr><th className="l">Future</th><th>LTP</th><th>Chg</th><th title="Open-interest change vs yesterday, near + next month together (so the rollover week's move into the next month is not read as unwinding)">ΔOI</th><th title="Open interest value, ₹ crore">OI ₹Cr</th></tr></thead>
             <tbody>
               {rows.map((r) => (
                 <tr key={r.sid} onClick={() => { select(r.symbol); setDesk("intraday"); }} title={`${r.symbol} · ${r.sector} — open on the intraday desk`}>
                   <td className="sym">{r.symbol}</td>
                   <td>{px(r.ltp)}</td>
                   <td className={cls(r.chg)}>{pct(r.chg)}</td>
-                  <td className={cls(r.oi_chg, 0.05)}>{signed(r.oi_chg, 1)}%</td>
+                  <td className={cls(r.oi_chg, 0.05)}
+                    title={r.oi_next ? `near month ${compact(r.oi_near ?? 0)} + next month ${compact(r.oi_next)} contracts' OI` : "near month only (no next-month OI yet)"}>{signed(r.oi_chg, 1)}%</td>
                   <td className="muted">{fx(r.oi_value_cr, 0)}</td>
                 </tr>
               ))}

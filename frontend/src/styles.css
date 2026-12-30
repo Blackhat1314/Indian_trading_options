@@ -497,6 +497,7 @@ fieldset.field { border: 0; margin: 0; padding: 0; min-width: 0; }
 
 /* ---------------------------------------------------------- responsive */
 @media (max-width: 1700px) {
+  .tbl .opt-wide { display: none; }        /* turnover: also in the factor panel */
   .brand-sub { display: none; }
   .tick { padding: 0 8px; min-width: 104px; }
   .cmd-wrap { flex-basis: 230px; }
@@ -726,3 +727,30 @@ fieldset.field { border: 0; margin: 0; padding: 0; min-width: 0; }
 }
 @media (max-width: 900px) { .facts.tok-facts { grid-template-columns: minmax(0, 1fr); } }
 /* ------------------------------------------------------------- end Dhan token panel */
+
+/* ------------------------------------------------------------------ feed health */
+.stall-badge {
+  font-family: var(--font-mono); font-size: 11px; font-weight: 700; letter-spacing: .04em; padding: 2px 6px;
+  border-radius: 2px; color: #000; background: var(--down); white-space: nowrap;
+}
+@media (prefers-reduced-motion: no-preference) { .stall-badge { animation: stallPulse 1.6s ease-in-out infinite; } }
+@keyframes stallPulse { 50% { opacity: .65; } }
+.clock.stalled { color: var(--down); text-decoration: line-through; text-decoration-thickness: 1px; }
+.chip.warn { color: var(--warn); border-color: rgba(245,165,36,.45); background: rgba(245,165,36,.1); }
+.quiet-tag { margin-left: 6px; height: 15px; font-size: 9.5px; }
+
+/* ------------------------------------------------------------------ tape ladder */
+.tape { display: flex; flex-direction: column; gap: 4px; padding: 6px 10px 8px; font-size: 11.5px; }
+.tape-head { display: flex; align-items: center; gap: 12px; font-family: var(--font-mono); font-size: 11px; color: var(--muted); }
+.tape-head b { font-weight: 700; color: var(--text); }
+.tape-head b.up { color: var(--up); } .tape-head b.down { color: var(--down); }
+.tape-rows { display: flex; flex-direction: column; gap: 1px; }
+.tape-row { display: grid; grid-template-columns: 64px 1fr auto; align-items: center; gap: 6px; height: 12px; opacity: .55; }
+.tape-row.va { opacity: 1; }
+.tape-row.poc .tape-px { color: var(--amber-2); font-weight: 700; }
+.tape-px { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-2); text-align: right; }
+.tape-bar { display: flex; height: 9px; min-width: 2px; background: #3a4658; border-radius: 1px; overflow: hidden; }
+.tape-bar .b { background: var(--up); }
+.tape-bar .s { background: var(--down); }
+.tape-tag { font-family: var(--font-mono); font-size: 9px; color: var(--amber); }
+.tape-foot { line-height: 1.35; }

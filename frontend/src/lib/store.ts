@@ -10,8 +10,8 @@ export type Mode = "pro" | "basic";
 export type BasicTab = "home" | "ideas" | "stock" | "practice" | "learn";
 const BASIC_TABS: BasicTab[] = ["home", "ideas", "stock", "practice", "learn"];
 
-export type DeskId = "intraday" | "market" | "fno" | "swing" | "news" | "alerts" | "geo" | "ai" | "screener" | "montecarlo" | "quant" | "neural" | "paper";
-const DESK_IDS: DeskId[] = ["intraday", "market", "fno", "swing", "news", "alerts", "geo", "ai", "screener", "montecarlo", "quant", "neural", "paper"];
+export type DeskId = "intraday" | "market" | "fno" | "swing" | "news" | "alerts" | "geo" | "ai" | "screener" | "montecarlo" | "quant" | "neural" | "paper" | "edge";
+const DESK_IDS: DeskId[] = ["intraday", "market", "fno", "swing", "news", "alerts", "geo", "ai", "screener", "montecarlo", "quant", "neural", "paper", "edge"];
 
 export interface Toast { id: number; kind: "alert" | "event"; title: string; body: string; ts: number }
 

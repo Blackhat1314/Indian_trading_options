@@ -81,8 +81,10 @@ class MarketSimulator:
         self.py = random.Random(seed or None)
         eqs = universe.equities()
         futs = {f.underlying: f for f in universe.futures()}
+        futs2 = {f.underlying: f for f in universe.by_kind("FUT2")}
         self.eqs = eqs
         self.futs = [futs.get(e.symbol) for e in eqs]
+        self.futs2 = [futs2.get(e.symbol) for e in eqs]
         n = len(eqs)
         self.n = n
         self.syms = [e.symbol for e in eqs]
@@ -146,6 +148,16 @@ class MarketSimulator:
         self.oih = self.oi.copy()
         self.oil = self.oi.copy()
         self.book_bias = dir_ * self.rng.uniform(0.0, 0.25, n)
+        # next-month futures: their own RNG, so the near month and the stocks move exactly as before. About 1 in 8
+        # stocks is "rolling": positions move from the near month into the next one, the combined OI barely changes
+        self.rng2 = np.random.default_rng((seed + 7919) if seed else None)
+        self.oi2_prev = np.round(self.oi_prev * self.rng2.uniform(0.08, 0.3, n) / self.lot) * self.lot
+        self.rolling = self.rng2.random(n) < 0.12
+        moved = np.where(self.rolling, self.oi_prev * self.rng2.uniform(0.06, 0.15, n), 0.0)
+        self.oi_target = self.oi_target - moved
+        self.oi2_target = self.oi2_prev * (1 + self.rng2.uniform(-0.03, 0.12, n)) + moved
+        self.oi2 = self.oi2_prev.copy()
+        self.fut2_vol = np.zeros(n)
         self.started = False
         self.closed = False
         self.sim_t = at(sim_date, datetime.strptime(start, "%H:%M:%S").time())
@@ -277,6 +289,10 @@ class MarketSimulator:
         self.oi = np.round(self.oi / self.lot) * self.lot
         self.oih = np.maximum(self.oih, self.oi)
         self.oil = np.minimum(self.oil, self.oi)
+        self.fut2_vol += v * 0.05
+        self.oi2 = self.oi2_prev + (self.oi2_target - self.oi2_prev) * frac \
+            + self.rng2.normal(0, 0.002, n) * self.oi2_prev
+        self.oi2 = np.round(self.oi2 / self.lot) * self.lot
         for name in self.idx_level:
             if name == "INDIAVIX":
                 self.idx_level[name] *= math.exp(-6 * mkt + 0.0004 * self.rng.normal())
@@ -298,6 +314,10 @@ class MarketSimulator:
             f = self.futs[i]
             if f:
                 out.append(P.encode_prev(2, f.sid, float(self.prev_close[i] * (1 + self.basis[i])), int(self.oi_prev[i])))
+            f2 = self.futs2[i]
+            if f2:
+                out.append(P.encode_prev(2, f2.sid, float(self.prev_close[i] * (1 + 2 * self.basis[i])),
+                                         int(self.oi2_prev[i])))
         for name, lvl in self.idx_prev.items():
             out.append(P.encode_prev(0, self.idx_sid[name], float(lvl), 0))
         return out
@@ -313,6 +333,13 @@ class MarketSimulator:
             rows.append((max(1, bq), max(1, aq), int(self.rng.integers(1, 20)), int(self.rng.integers(1, 20)),
                          float(round(px - tick * (k + 1), 2)), float(round(px + tick * k, 2))))
         return rows
+
+    def _depth5_quiet(self, i: int, px: float) -> list[tuple]:
+        """A thin next-month book (drawn from the next-month RNG, so the main streams are untouched)."""
+        tick = 0.05 if px < 2000 else 0.1 if px < 10000 else 0.5
+        base = max(10, int(self.adv[i] / 40000))
+        return [(int(base * self.rng2.uniform(0.5, 1.5)), int(base * self.rng2.uniform(0.5, 1.5)), 1, 1,
+                 float(round(px - tick * (k + 1), 2)), float(round(px + tick * k, 2))) for k in range(5)]
 
     def _emit(self, all_: bool = False, final: bool = False) -> list[bytes]:
         out: list[bytes] = []
@@ -343,6 +370,16 @@ class MarketSimulator:
                                          float(self.hi[i] * (1 + self.basis[i])),
                                          float(self.lo[i] * (1 + self.basis[i])),
                                          self._depth5(i, fpx)))
+            f2 = self.futs2[i]
+            if f2 and (all_ or self.rng2.random() < 0.4):
+                b2 = 1 + 2 * self.basis[i]
+                fpx2 = float(_round_tick(self.px[i] * b2))
+                out.append(P.encode_full(2, f2.sid, fpx2, int(self.lot[i]), ltt, fpx2, int(self.fut2_vol[i]),
+                                         tsq // 12, tbq // 12, int(self.oi2[i]), int(max(self.oi2[i], self.oi2_prev[i])),
+                                         int(min(self.oi2[i], self.oi2_prev[i])), float(self.open[i] * b2),
+                                         fpx2 if final else 0.0, float(self.hi[i] * b2), float(self.lo[i] * b2),
+                                         [(r[0] // 4 + 1, r[1] // 4 + 1, r[2], r[3], r[4], r[5])
+                                          for r in self._depth5_quiet(i, fpx2)]))
         for name, lvl in self.idx_level.items():
             if all_ or self.rng.random() < 0.8:
                 out.append(P.encode_ticker(0, self.idx_sid[name], float(round(lvl, 2)), ltt))

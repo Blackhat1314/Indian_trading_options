@@ -5,13 +5,20 @@ export interface Instrument {
   key: number;          // unique instrument key used by quotes, bars and depth
   seg: string;
   symbol: string;
-  kind: "EQ" | "FUT" | "IDX" | "MACRO";
+  kind: "EQ" | "FUT" | "FUT2" | "IDX" | "MACRO";     // FUT2: the next-month stock future (its OI is added to FUT's)
   underlying: string;
   sector: string;
   lot: number;
 }
 
-export interface Clock { ts: number; phase: Phase; date: string; time: string; source: string; minute: number }
+/** Exchange-feed health from the analytics worker: STALLED when no packet arrived for 30 s (counted from 09:15) or when
+ *  fewer than 10% of the priced stocks traded in the last minute. */
+export interface FeedHealth {
+  state: "ok" | "stalled" | "idle"; age: number | null; active: number; of: number; quiet: number;
+  stalled_s: number; silent_reconnects: number; note: string; reason?: string; since?: number;
+}
+
+export interface Clock { ts: number; phase: Phase; date: string; time: string; source: string; minute: number; feed?: FeedHealth }
 
 export interface IndexRow { name: string; sid: number; ltp: number; pc: number; chg: number; o: number; h: number; l: number }
 
@@ -42,6 +49,8 @@ export interface RankRow {
   headline: string | null; obi: number; turnover: number; score: number; score_s: number; rank: number;
   eligible: boolean; f: Factors; atr_pct: number; vwap: number; orh: number; orl: number; high: number; low: number;
   open: number; pc: number;
+  // order flow from the tape (an estimate, not ranked on) and seconds since the last trade
+  buy_pct: number | null; cvd_pct: number | null; flow_cov: number | null; poc: number | null; quiet_s: number;
 }
 
 export interface RankSnap { ts: number; minute: number; rows: RankRow[]; weights: Record<string, number> }
@@ -78,6 +87,7 @@ export interface TopSnap {
 export interface FnoRow {
   sid: number; eq_sid: number | null; symbol: string; sector: string; ltp: number; chg: number; oi: number;
   oi_chg: number; oi_chg_abs: number; tag: string; basis: number; oi_value_cr: number; vol: number; lot: number;
+  oi_near?: number; oi_next?: number;      // OI is near + next month; these split it
 }
 export interface FnoSnap { groups: Record<"LB" | "SB" | "SC" | "LU", FnoRow[]>; counts: Record<string, number>; spurts: FnoRow[]; all: FnoRow[] }
 
@@ -129,3 +139,47 @@ export interface ChartData {
 }
 
 export interface Depth { sid: number; ts?: number; bid?: [number, number, number][]; ask?: [number, number, number][]; pending?: boolean }
+
+/** Today's order flow for one stock (GET /api/tape/{symbol}): tick-rule estimate, not exchange-grade. */
+export interface TapeSnap {
+  symbol: string; day: string | null; since: number | null; step?: number; bought?: number; sold?: number; unknown?: number;
+  summary: { buy_pct: number | null; cvd: number; cvd_pct: number | null; cov: number; poc: number | null; val: number | null; vah: number | null } | null;
+  profile: [number, number, number, number][];     // price, bought, sold, unknown (highest price first)
+  cvd: [number, number][];                         // session minute, CVD at its end
+}
+
+/* ------------------------------------------------------------- the outcome ledger (GET /api/edge) */
+export type Verdict = "holding" | "weakening" | "fading" | "no edge" | "unclear" | "collecting";
+
+export interface EdgeStats {
+  n: number; n_closed: number; days: number; pair_days: number; net_close: number | null; ctl_net_close: number | null;
+  edge: number | null; se: number | null; t: number | null; win_close: number | null; t1: number | null; stop: number | null;
+  mfe: number | null; mae: number | null; net_5: number | null; net_15: number | null; net_30: number | null; net_60: number | null;
+}
+
+export interface EdgeKind {
+  name: string; group: "picks" | "scans"; note?: string; whole: EdgeStats; recent: EdgeStats; verdict: Verdict; verdict_text: string;
+  weekly: { week: string; n: number; days: number; edge: number | null; net_close: number | null; t1: number | null }[];
+  by_time: Record<string, EdgeStats>; by_flow: Record<string, EdgeStats>;
+}
+
+export interface EdgeReport {
+  as_of: string; cost_pct: number; recent_weeks: number; days: number; first_day: string | null; last_day: string | null;
+  sources: string[]; kinds: Record<string, EdgeKind>;
+}
+
+export interface LedgerSignal {
+  id: string; day: string; kind: string; symbol: string; sector: string; side: 1 | -1; ts: number; m: number; entry: number;
+  stop: number; target: number; rvol: number | null; chg: number | null; buy_pct: number | null; flow: 1 | 0 | -1 | null;
+  ctl_m: number | null; ret_5?: number | null; ret_15?: number | null; ret_30?: number | null; ret_60?: number | null;
+  ret_close?: number | null; mfe?: number | null; mae?: number | null; first?: "T1" | "STOP" | null; first_m?: number | null;
+  last?: number | null; ctl_entry?: number | null; ctl_close?: number | null; ctl_first?: string | null; done?: boolean;
+}
+
+export interface EdgeSnap {
+  report: EdgeReport | null;
+  today: { day: string; ts: number; minute: number; signals: LedgerSignal[] } | null;
+  ideas: Record<string, { name: string; group: string; note?: string }>;
+  verdicts: Record<Verdict, string>;
+  horizons: number[];
+}

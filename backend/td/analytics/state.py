@@ -9,6 +9,7 @@ import math
 from dataclasses import dataclass, field
 
 from ..timeutil import from_epoch, minute_of_session
+from .tape import Tape
 
 SESSION = 375
 
@@ -35,7 +36,7 @@ class InstState:
     __slots__ = ("sid", "seg", "symbol", "kind", "underlying", "sector", "lot", "pc", "poi", "ltp", "open", "high",
                  "low", "vol", "atp", "tbq", "tsq", "oi", "oih", "oil", "ts", "depth", "bars", "_last_vol",
                  "orh", "orl", "ctx", "first_ts", "lock_px", "max_since_lock", "min_since_lock", "dirty",
-                 "cas", "updates")
+                 "cas", "updates", "trade_ts", "tape", "nxt")
 
     def __init__(self, sid: int, seg: str, symbol: str, kind: str, underlying: str, sector: str, lot: int = 1):
         self.sid, self.seg, self.symbol, self.kind = sid, seg, symbol, kind
@@ -62,6 +63,9 @@ class InstState:
         self.dirty = False
         self.cas: dict | None = None
         self.updates = 0
+        self.trade_ts = 0.0                       # market time of the last packet whose day volume rose (a trade)
+        self.tape: Tape | None = Tape() if kind == "EQ" else None    # order flow from the tape (td.analytics.tape)
+        self.nxt: InstState | None = None         # a near-month future's next-month contract (OI is summed over both)
 
     # --------------------------------------------------------------- update
     def apply(self, p: dict, clock: float, or_minutes: int = 15) -> None:
@@ -96,6 +100,8 @@ class InstState:
             self.high = max(self.high, ltp)
             self.low = ltp if not self.low else min(self.low, ltp)
         if "vol" in p:
+            if p["vol"] > self.vol:
+                self.trade_ts = clock
             self.vol = p["vol"]
             self.atp = p.get("atp") or self.atp
             self.tbq = p.get("tbq", self.tbq)
@@ -114,6 +120,11 @@ class InstState:
         if 0 <= m < SESSION:
             dv = max(0, self.vol - self._last_vol) if self._last_vol else 0
             self._last_vol = self.vol
+            if self.tape is not None:
+                if dv:
+                    self.tape.add(ltp, dv, m, clock)
+                elif not self.tape.last_px:          # a packet's LTP is a real earlier trade: the tick rule's anchor
+                    self.tape.last_px = ltp
             b = self.bars.get(m)
             if b is None:
                 self.bars[m] = [ltp, ltp, ltp, ltp, dv]
@@ -148,8 +159,26 @@ class InstState:
         return self.vwap * self.vol / 1e7
 
     @property
+    def oi_all(self) -> int:
+        """Open interest of this future plus its next-month contract. In the rollover week traders move positions
+        from the expiring month to the next: the near month alone would read that as unwinding / covering."""
+        n = self.nxt
+        return self.oi + (n.oi if n is not None and n.oi and n.poi else 0)
+
+    @property
+    def poi_all(self) -> int:
+        n = self.nxt
+        return self.poi + (n.poi if n is not None and n.oi and n.poi else 0)
+
+    @property
     def oi_chg_pct(self) -> float:
-        return (self.oi / self.poi - 1.0) * 100 if self.poi and self.oi else 0.0
+        poi, oi = self.poi_all, self.oi_all
+        return (oi / poi - 1.0) * 100 if self.poi and self.oi and poi else 0.0
+
+    def quiet_s(self, clock: float, session_open: float) -> float:
+        """Seconds since this instrument last traded, counted from no earlier than today's 09:15 (yesterday's last
+        trade never reads as a gap at the open)."""
+        return max(0.0, clock - max(self.trade_ts, session_open))
 
     def rvol(self, minute: float) -> float:
         base = self.ctx.base_cum

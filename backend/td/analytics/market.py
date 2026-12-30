@@ -93,10 +93,12 @@ def fno_board(futs: list[InstState], eq_by_symbol: dict[str, InstState], n: int 
         basis = (f.ltp / eq.ltp - 1) * 100 if eq and eq.ltp else 0.0
         rows.append({
             "sid": f.sid, "eq_sid": eq.sid if eq else None, "symbol": f.underlying, "sector": f.sector,
-            "ltp": safe(f.ltp), "chg": safe(pchg), "oi": int(f.oi), "oi_chg": safe(ochg),
-            "oi_chg_abs": int(f.oi - f.poi), "tag": buildup_tag(pchg, ochg), "basis": safe(basis, 3),
-            "oi_value_cr": safe(f.oi * f.ltp / 1e7, 1), "vol": int(f.vol), "lot": f.lot,
+            "ltp": safe(f.ltp), "chg": safe(pchg), "oi": int(f.oi_all), "oi_chg": safe(ochg),
+            "oi_chg_abs": int(f.oi_all - f.poi_all), "tag": buildup_tag(pchg, ochg), "basis": safe(basis, 3),
+            "oi_value_cr": safe(f.oi_all * f.ltp / 1e7, 1), "vol": int(f.vol), "lot": f.lot,
             "oih": int(f.oih), "oil": int(f.oil),
+            # OI is the near + next month together; the near month alone, and how much sits in the next one
+            "oi_near": int(f.oi), "oi_next": int(f.oi_all - f.oi),
         })
     groups = {t: sorted([r for r in rows if r["tag"] == t], key=lambda r: -abs(r["oi_chg"]))[:n]
               for t in ("LB", "SB", "SC", "LU")}

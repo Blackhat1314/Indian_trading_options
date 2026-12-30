@@ -498,6 +498,36 @@ def _real_session(card: dict) -> bool:
     return not (flat and not card.get("picks") and not card.get("shorts"))
 
 
+@app.get("/api/edge")
+async def edge(today: bool = True, user: str = Depends(auth)):
+    """The outcome ledger (td.analytics.ledger): the edge report over finished days (per idea: net returns, the edge
+    over a random-timing control with day-clustered errors, a weekly series and a decay verdict) and today's ideas
+    with their outcomes so far."""
+    r = app.state.redis
+    rep = await r.get("td:edge:report")
+    day = await r.get("td:edge:today") if today else None          # ?today=0: the report only (Basic's Ideas page)
+    from ..analytics.ledger import HORIZONS, IDEAS, VERDICT_TEXT
+    return {"report": bus.loads(rep) if rep else None, "today": bus.loads(day) if day else None,
+            "ideas": IDEAS, "verdicts": VERDICT_TEXT, "horizons": list(HORIZONS)}
+
+
+@app.get("/api/tape/{symbol}")
+async def tape(symbol: str, user: str = Depends(auth)):
+    """Today's order flow from the tape for one stock (td.analytics.tape): bought / sold / unknown volume, buy %,
+    CVD path by minute and the volume-at-price ladder with its point of control and value area. An estimate from
+    the tick rule, not exchange-grade, and not a tested signal."""
+    from ..analytics.tape import Tape
+    inst = await _inst(symbol)
+    raw = await app.state.redis.get(f"td:flow:{inst.get('key', inst['sid'])}")
+    d = bus.loads(raw) if raw else None
+    if not d:
+        return {"symbol": inst["symbol"], "day": None, "summary": None, "profile": [], "cvd": [], "since": None}
+    t = Tape.from_state(d.get("tape"))
+    return {"symbol": inst["symbol"], "day": d.get("day"), "summary": t.summary(d.get("vol") or 0),
+            "bought": t.buy, "sold": t.sell, "unknown": t.unk, "step": t.step, "since": t.since or None,
+            "profile": t.profile(), "cvd": t.cvd_path()}
+
+
 @app.get("/api/scorecard")
 async def scorecard(user: str = Depends(auth)):
     raw = await app.state.redis.lrange(bus.KEY_SCORECARD, 0, 249)

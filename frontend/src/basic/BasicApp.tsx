@@ -6,6 +6,7 @@ import { research } from "../lib/research";
 import type { SearchHit } from "../lib/research";
 import { useLive, type BasicTab } from "../lib/store";
 import { timeIST } from "../lib/format";
+import { useFeedView } from "../lib/feed";
 import "./basic.css";
 
 const Home = lazy(() => import("./Home"));
@@ -97,6 +98,7 @@ export default function BasicApp() {
   const clock = useLive((s) => s.clock);
   const conn = useLive((s) => s.conn);
   const me = useLive((s) => s.me);
+  const feed = useFeedView();
   const sym = useLive((s) => s.researchSymbol);
   useEffect(() => { document.documentElement.classList.add("basic-root"); return () => document.documentElement.classList.remove("basic-root"); }, []);
   // a new tab or stock starts at the top, like a new page
@@ -133,6 +135,12 @@ export default function BasicApp() {
         </nav>
       </header>
       {conn === "closed" && <div className="b-banner" role="status">Reconnecting to live prices…</div>}
+      {conn !== "closed" && feed.stalled && (
+        <div className="b-banner stalled" role="status" title={feed.title}>
+          Prices have stopped updating ({feed.label.toLowerCase()}). What you see are the last prices received — don't act on
+          them until this goes away. The app reconnects by itself.
+        </div>
+      )}
       <main className="b-main">
         <Suspense fallback={<div className="b-empty">Loading…</div>}>
           {tab === "home" && <Home />}
